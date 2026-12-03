@@ -1,26 +1,31 @@
 {
-  pkgs,
-  lib,
   inputs,
+  lib,
+  pkgs,
   system,
   ...
 }:
 let
-  generated = lib.builders.generatedAgeFiles;
+  packages = inputs.self.packages.${system};
 
-  script = pkgs.writeShellScriptBin "update-secrets" ''
-    set -euo pipefail
-    root="$(git rev-parse --show-toplevel)"
+  script = pkgs.writeShellApplication {
+    name = "update-secrets";
+    runtimeInputs = [
+      pkgs.git
+      pkgs.coreutils
+    ];
+    text = ''
+      root="$(git rev-parse --show-toplevel)"
 
-    ${lib.concatMapStringsSep "\n" (file: ''
-      install -m 0644 "${
-        inputs.self.packages.${system}.${file.package}.${file.output}
-      }" "$root/${file.dest}"
-    '') generated}
-  '';
+      ${lib.concatMapStringsSep "\n" (file: ''
+        mkdir -p "$(dirname "$root/${file.dest}")"
+        install -m 0644 "${packages.${file.package}.${file.output}}" "$root/${file.dest}"
+      '') lib.builders.generatedAgeFiles}
+    '';
+  };
 in
 {
   type = "app";
   program = "${script}/bin/update-secrets";
-  meta.description = "Install the age-encrypted outputs of the packages in lib.builders.generatedAgeFiles into the repo";
+  meta.description = "Copy the generated .age files into the repository";
 }

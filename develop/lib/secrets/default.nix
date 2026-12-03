@@ -1,135 +1,91 @@
-# Helpers that turn the secrets declared in `lib/settings` into per-file
-# recipient keys, and (via root `secrets.nix`) into the ragenix / agenix
-# secret attribute set.
+# Maps the files declared in `settings.secrets` to their recipient keys.
 { lib, ... }:
 let
   keys = import ../keys/default.nix { inherit lib; };
-
-  # The secrets layout declared centrally in `lib/settings`.
   config = (import ../settings/default.nix { inherit lib; }).secrets;
 
-  mkPath = parts: lib.concatStringsSep "/" parts;
+  mkPath = lib.concatStringsSep "/";
 
-  # Repo-relative path of a shared user secret, validated against `config`
-  # so it can never drift from the declared file list.
+  # Name/value pairs for each file of each program under `prefix`.
+  mkEntries =
+    prefix: publicKeys: programs:
+    lib.concatLists (
+      lib.mapAttrsToList (
+        program: files:
+        map (file: {
+          name = mkPath (
+            prefix
+            ++ [
+              program
+              file
+            ]
+          );
+          value = { inherit publicKeys; };
+        }) files
+      ) programs
+    );
+
+  # Files under `<prefix>/users/<user>` are encrypted to that user's keys.
+  mkUserEntries =
+    prefix: users:
+    lib.concatLists (
+      lib.mapAttrsToList (
+        user:
+        mkEntries (
+          prefix
+          ++ [
+            "users"
+            user
+          ]
+        ) keys.users.${user}.publicKeys
+      ) users
+    );
+
+  # Global host files go to the machine's host keys, its users and the recovery
+  # keys.
+  mkHostSecrets =
+    hostname: hostCfg:
+    mkEntries [
+      "hosts"
+      hostname
+      "global"
+    ] keys.computed.${hostname}.keys (hostCfg.global or { })
+    ++ mkUserEntries [
+      "hosts"
+      hostname
+    ] (hostCfg.users or { });
+
+  # Global shared files go to every machine key set and the recovery keys.
+  mkSharedSecrets =
+    sharedCfg:
+    mkEntries [
+      "shared"
+      "global"
+    ] keys.computed.allKeys (sharedCfg.global or { })
+    ++ mkUserEntries [ "shared" ] (sharedCfg.users or { });
+
+  # Repository path of a shared user secret. Throws if it is not declared.
   mkSharedSecretDest =
     user: program: file:
     let
-      path = mkPath [
-        "shared"
-        "users"
-        user
-        program
-        file
-      ];
       files =
         config.shared.users.${user}.${program}
           or (throw "user ${user} program ${program} not declared in shared secrets config");
     in
     if lib.elem file files then
-      path
+      mkPath [
+        "shared"
+        "users"
+        user
+        program
+        file
+      ]
     else
       throw "file ${file} not in shared secrets config for user ${user} program ${program}";
 
-  # Recipient keys for a shared secret, looked up by its repo path.
+  # Recipient keys of a shared secret, looked up by repository path.
   mkSharedSecretRecipients =
-    path:
-    let
-      entries = lib.listToAttrs (mkSharedSecrets config.shared);
-    in
-    entries.${path}.publicKeys;
-
-  # Per-host secrets: global files use the host's computed key set, user files
-  # use that user's keys.
-  mkHostSecrets =
-    hostname: hostCfg:
-    let
-      hostKeys = keys.computed.${hostname}.keys;
-    in
-    lib.flatten (
-      lib.mapAttrsToList (
-        program: files:
-        map (file: {
-          name = mkPath [
-            "hosts"
-            hostname
-            "global"
-            program
-            file
-          ];
-          value.publicKeys = hostKeys;
-        }) files
-      ) hostCfg.global or { }
-    )
-    ++ lib.flatten (
-      lib.mapAttrsToList (
-        user: userCfg:
-        let
-          userKeys = keys.users.${user}.publicKeys;
-        in
-        lib.flatten (
-          lib.mapAttrsToList (
-            program: files:
-            map (file: {
-              name = mkPath [
-                "hosts"
-                hostname
-                "users"
-                user
-                program
-                file
-              ];
-              value.publicKeys = userKeys;
-            }) files
-          ) userCfg
-        )
-      ) hostCfg.users or { }
-    );
-
-  # Shared secrets: global files use all machine keys, user files use that
-  # user's keys.
-  mkSharedSecrets =
-    sharedCfg:
-    let
-      inherit (keys.computed) allKeys;
-    in
-    lib.flatten (
-      lib.mapAttrsToList (
-        program: files:
-        map (file: {
-          name = mkPath [
-            "shared"
-            "global"
-            program
-            file
-          ];
-          value.publicKeys = allKeys;
-        }) files
-      ) sharedCfg.global or { }
-    )
-    ++ lib.flatten (
-      lib.mapAttrsToList (
-        user: userCfg:
-        let
-          ukeys = keys.users.${user}.publicKeys;
-        in
-        lib.flatten (
-          lib.mapAttrsToList (
-            program: files:
-            map (file: {
-              name = mkPath [
-                "shared"
-                "users"
-                user
-                program
-                file
-              ];
-              value.publicKeys = ukeys;
-            }) files
-          ) userCfg
-        )
-      ) sharedCfg.users or { }
-    );
+    path: (lib.listToAttrs (mkSharedSecrets config.shared)).${path}.publicKeys;
 in
 {
   inherit
