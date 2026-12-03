@@ -5,7 +5,7 @@
   ...
 }:
 let
-  commitCheck = inputs.self.checks.${system}.git-hooks.shellHook;
+  inherit (inputs.self.checks.${system}) git-hooks;
 in
 pkgs.mkShell {
   packages = with pkgs; [
@@ -17,11 +17,11 @@ pkgs.mkShell {
   ];
 
   shellHook = ''
-    ${commitCheck}
+    ${git-hooks.shellHook}
 
-    if command -v code > /dev/null 2>&1 && [[ -z $SSH_CONNECTION ]]; then
+    if command -v code > /dev/null 2>&1 && [[ -z ''${SSH_CONNECTION:-} ]]; then
       export EDITOR='code --wait'
     fi
   '';
-  buildInputs = inputs.self.checks.${system}.git-hooks.enabledPackages;
+  buildInputs = git-hooks.enabledPackages;
 }

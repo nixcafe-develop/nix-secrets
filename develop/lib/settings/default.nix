@@ -1,30 +1,18 @@
-# ────────────────────────────────────────────────────────────────────────────
-# Central configuration for this repository.
+# Everything you configure besides the keys in `lib/keys`.
 #
-# Every user-configurable value lives here so that:
-#   - `secrets.nix` / ragenix read `secrets`
-#   - the age-encrypted build outputs read `generatedAgeFiles`
-#   - the SSH config generators read `ssh`
-#
-# Machine identities / keys / endpoints are declared separately in `lib/keys`.
-# ────────────────────────────────────────────────────────────────────────────
+# Replace the placeholder hostnames, IPs and public keys below with your own
+# values before encrypting secrets.
 { lib, ... }:
 let
   keys = import ../keys/default.nix { inherit lib; };
 in
-rec {
-  # ---------------------------------------------------------------------------
-  # Secrets layout
-  # ---------------------------------------------------------------------------
-  # Which encrypted (`.age`) files exist for each host / shared scope, and how
-  # each file is scoped (host keys vs user keys). This is the single source of
-  # truth consumed by root `secrets.nix` and by the recipient resolution in
-  # `lib/secrets`.
+{
+  # Every `.age` file in the repository. `secrets.nix` reads this list.
   #
-  #   hosts.<host>.global.<program>       → encrypted with that host's keys
-  #   hosts.<host>.users.<user>.<program> → encrypted with that user's keys
-  #   shared.global.<program>             → encrypted with all machine keys
-  #   shared.users.<user>.<program>       → encrypted with that user's keys
+  #   hosts.<machine>.global.<program>       hosts/<machine>/global/<program>/
+  #   hosts.<machine>.users.<user>.<program> hosts/<machine>/users/<user>/<program>/
+  #   shared.global.<program>                shared/global/<program>/
+  #   shared.users.<user>.<program>          shared/users/<user>/<program>/
   secrets = {
     hosts = {
       hostname = {
@@ -69,38 +57,35 @@ rec {
     };
   };
 
-  # ---------------------------------------------------------------------------
-  # SSH config generators (`known-hosts` / `match-blocks` packages)
-  # ---------------------------------------------------------------------------
+  # Input of the `known-hosts` and `match-blocks` packages.
   ssh = {
-    # Machine names (as declared in `lib/keys`) to include in the generated files.
+    # Machine names from `lib/keys`.
     fromMachines = [
       "hostname"
       "hostname2"
     ];
 
-    # known_hosts line layout.
-    #   "compact"  → comma-separated host names per line
-    #   "expanded" → one host per line
+    # "compact" joins the host names of a key on one known_hosts line.
+    # "expanded" writes one line per host name.
     format = "compact";
 
-    # Extra known_hosts entries (hosts not present in `lib/keys`).
+    # known_hosts entries for hosts that are not in `lib/keys`.
     knownHostsExtra = {
       example-host = {
         hostNames = [
-          "example-host.example"
+          "example-host.example.com"
         ];
         publicKeys = [
-          "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILdwqN7Kpo87IKdlLAfTjaKIjCa0UtYhFchZ4/f34njR"
+          "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI<example-host-key>"
         ];
       };
     };
 
-    # Extra SSH config blocks (hosts not covered by `lib/keys` endpoints).
+    # SSH config blocks for hosts that are not in `lib/keys`.
     matchBlocksExtra = {
       example-host = {
         endpoint = {
-          hostName = "10.0.0.99";
+          hostName = "198.51.100.10";
           port = 22;
           user = "root";
         };
@@ -108,12 +93,8 @@ rec {
     };
   };
 
-  # ---------------------------------------------------------------------------
-  # Age files generated from `nix build` packages
-  # ---------------------------------------------------------------------------
-  # Maps each flake package to one of its outputs and to the shared user secret
-  # file it produces. `dest` is derived from `secrets` above (and validated in
-  # `lib/builders`), so it can never drift from what `secrets.nix` declares.
+  # Packages whose output is installed as a shared user secret by
+  # `update-secrets`. The target file must also be listed in `secrets`.
   generatedAgeFiles = [
     {
       package = "known-hosts";
@@ -131,17 +112,11 @@ rec {
     }
   ];
 
-  # ---------------------------------------------------------------------------
-  # Hydra build machines (`nix.buildMachines`)
-  # ---------------------------------------------------------------------------
-  # Optional entries consumed by consumers through
-  # `lib.builders.mkBuildMachines pkgs`. Leave empty if unused.
+  # `nix.buildMachines` entries with a raw `publicKey` line (or null). Read them
+  # through `lib.builders.mkBuildMachines pkgs`.
   buildMachines = [ ];
 
-  # ---------------------------------------------------------------------------
-  # Machine-name → IP mapping (`networking.hosts` shape: IP → hostnames).
-  # ---------------------------------------------------------------------------
-  # Derived from `lib/keys` endpoints, so hosts are declared only once.
+  # `networking.hosts` shape, built from each machine's `endpoint.hostName`.
   hosts =
     lib.foldl'
       (acc: m: if m.ip == null then acc else acc // { ${m.ip} = (acc.${m.ip} or [ ]) ++ [ m.name ]; })

@@ -1,26 +1,15 @@
-# ragenix / agenix entry point: turns the secrets declared in
-# `develop/lib/settings/default.nix` into the attribute set of
-# `"path" -> { publicKeys }` that the tooling expects. Do not edit the file
-# list here; edit `develop/lib/settings/default.nix` instead.
+# Rules file for ragenix and agenix. Declare files in
+# `develop/lib/settings/default.nix`, not here.
 let
-  # Use the flake's pinned nixpkgs instead of relying on `<nixpkgs>` / NIX_PATH.
-  flake = builtins.getFlake (toString ./.);
-  pkgs = import flake.inputs.nixpkgs { };
-  keys = import ./develop/lib/keys/default.nix { inherit (pkgs) lib; };
-  lib = {
-    inherit keys;
-  }
-  // pkgs.lib;
+  # nixpkgs comes from the flake inputs, so NIX_PATH is not needed.
+  inherit ((builtins.getFlake (toString ./.)).inputs.nixpkgs) lib;
 
-  inherit
-    (import ./develop/lib/secrets/default.nix {
-      inherit lib;
-    })
+  inherit (import ./develop/lib/secrets/default.nix { inherit lib; })
     config
     mkHostSecrets
     mkSharedSecrets
     ;
 in
 lib.listToAttrs (
-  lib.flatten ((lib.mapAttrsToList mkHostSecrets config.hosts) ++ (mkSharedSecrets config.shared))
+  lib.concatLists (lib.mapAttrsToList mkHostSecrets config.hosts) ++ mkSharedSecrets config.shared
 )

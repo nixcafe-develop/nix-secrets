@@ -1,41 +1,24 @@
-{
-  pkgs,
-  lib,
-  ...
-}:
+{ lib, pkgs, ... }:
 let
   inherit (lib) keys;
-
-  # Generator settings from the central config (`lib/settings.ssh`).
   cfg = lib.settings.ssh;
 
-  # Collect host entries from keys.nix
-  machineHosts = lib.listToAttrs (
-    map (name: {
-      inherit name;
-      value = keys.hosts.${keys.machines.${name}.host};
-    }) cfg.fromMachines
-  );
-
-  # Merge machine hosts with extra entries
+  machineHosts = lib.genAttrs cfg.fromMachines (name: keys.hosts.${keys.machines.${name}.host});
   allHosts = machineHosts // cfg.knownHostsExtra;
 
-  # Convert entries into known_hosts lines
   toLines =
     entry:
-    if cfg.format == "compact" then
-      let
-        hosts = lib.concatStringsSep "," entry.hostNames;
-      in
-      map (key: "${hosts} ${key}") entry.publicKeys
-    else
-      lib.flatten (map (host: map (key: "${host} ${key}") entry.publicKeys) entry.hostNames);
+    let
+      names =
+        if cfg.format == "compact" then [ (lib.concatStringsSep "," entry.hostNames) ] else entry.hostNames;
+    in
+    lib.concatMap (name: map (key: "${name} ${key}") entry.publicKeys) names;
 
-  lines = lib.flatten (map toLines (lib.attrValues allHosts));
-  text = lib.concatStringsSep "\n" lines + "\n";
+  lines = lib.concatMap toLines (lib.attrValues allHosts);
 in
 lib.builders.mkGeneratedAgeEncrypted {
-  inherit pkgs text;
+  inherit pkgs;
   name = "known_hosts";
   package = "known-hosts";
+  text = lib.concatStringsSep "\n" lines + "\n";
 }

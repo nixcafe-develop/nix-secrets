@@ -1,27 +1,20 @@
-# Build helpers for age-encrypted derivations produced by `nix build`.
-#
-# `generatedAgeFiles` (consumed by `nix run .#update-secrets`) resolves the
-# package → secret mapping declared in `lib/settings`, deriving and validating
-# each `dest` against the secrets layout so it can never drift.
+# Derivations built from the values in `lib/settings`.
 { lib, ... }:
 let
   settings = import ../settings/default.nix { inherit lib; };
   secrets = import ../secrets/default.nix { inherit lib; };
-  inherit (secrets) mkSharedSecretDest mkSharedSecretRecipients;
 
-  # Resolve the declared mapping to repo paths, validating that every target
-  # file is declared in the secrets layout.
+  # `settings.generatedAgeFiles` with the repository path of each target added.
+  # Throws if a target is missing from `settings.secrets`.
   generatedAgeFiles = map (
     entry:
     entry
     // {
-      dest = mkSharedSecretDest entry.user entry.program entry.file;
+      dest = secrets.mkSharedSecretDest entry.user entry.program entry.file;
     }
   ) settings.generatedAgeFiles;
 
-  # Plaintext + age-encrypted derivation with multiple outputs:
-  #   out        → the plaintext (for inspection)
-  #   encrypted  → age-encrypted armored file
+  # `out` holds the plaintext, `encrypted` the armored age file.
   mkAgeEncrypted =
     {
       pkgs,
@@ -44,9 +37,7 @@ let
         age -a -R "$recipientsFile" -o "$encrypted" "$source"
       '';
 
-  # Package-side entry point: build the age-encrypted derivation for the
-  # caller, looking up its own entry in `generatedAgeFiles` to get the
-  # recipients that `secrets.nix` declares for its target file.
+  # `mkAgeEncrypted` with the recipients of the file that `package` generates.
   mkGeneratedAgeEncrypted =
     {
       pkgs,
@@ -62,35 +53,25 @@ let
     else
       mkAgeEncrypted {
         inherit pkgs name text;
-        recipients = mkSharedSecretRecipients entry.dest;
+        recipients = secrets.mkSharedSecretRecipients entry.dest;
       };
 
-  # Hydra build machines with a `publicHostKey` derived from the raw
-  # `publicKey` line in `settings.buildMachines`.
-  #
-  # nix's SSHMaster `base64::decode`s the machines-file publicHostKey and
-  # writes the decoded bytes verbatim into a temp known_hosts file, so the
-  # field must be base64 of the *full* host key line ("ssh-ed25519 <base64>",
-  # i.e. the contents of ssh_host_*.pub), not of the bare key blob. Since nix
-  # has no `builtins.base64Encode`, the encoding is computed in a derivation
-  # (same pattern as atticd.nix / qemu-vm.nix). Callers pass `pkgs`.
+  # `settings.buildMachines` with `publicKey` turned into `publicHostKey`.
+  # Nix expects the base64 of the whole "ssh-ed25519 AAAA..." line. There is no
+  # builtin base64 encoder, so a derivation computes it and is read back during
+  # evaluation.
   mkBuildMachines =
     pkgs:
     map (
-      m:
-      lib.removeAttrs m [ "publicKey" ]
-      // (
-        if m.publicKey == null then
-          { }
-        else
-          {
-            publicHostKey = builtins.readFile (
-              pkgs.runCommand "base64-host-key-${m.hostName}" { } ''
-                printf '%s' "${m.publicKey}" | base64 -w0 > $out
-              ''
-            );
-          }
-      )
+      machine:
+      removeAttrs machine [ "publicKey" ]
+      // lib.optionalAttrs (machine.publicKey != null) {
+        publicHostKey = builtins.readFile (
+          pkgs.runCommand "base64-host-key-${machine.hostName}" { } ''
+            printf '%s' ${lib.escapeShellArg machine.publicKey} | base64 -w0 > "$out"
+          ''
+        );
+      }
     ) settings.buildMachines;
 in
 {

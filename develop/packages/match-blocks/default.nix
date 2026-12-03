@@ -1,53 +1,34 @@
-{
-  pkgs,
-  lib,
-  ...
-}:
+{ lib, pkgs, ... }:
 let
   inherit (lib) keys;
-
-  # Generator settings from the central config (`lib/settings.ssh`).
   cfg = lib.settings.ssh;
 
-  # Collect host entries from keys.nix
-  machineHosts = lib.listToAttrs (
-    map (name: {
-      inherit name;
-      value = keys.hosts.${keys.machines.${name}.host};
-    }) cfg.fromMachines
-  );
-
-  # Merge machine hosts with extra entries
+  machineHosts = lib.genAttrs cfg.fromMachines (name: keys.hosts.${keys.machines.${name}.host});
   allHosts = machineHosts // cfg.matchBlocksExtra;
 
-  # ssh block generator
+  # Hosts without `endpoint.hostName` get no block.
   mkBlock =
-    name:
+    name: host:
     let
-      h = allHosts.${name} or null;
-      ep = if h != null then h.endpoint or null else null;
-
-      hostName = if ep != null then ep.hostName or null else null;
+      endpoint = host.endpoint or { };
     in
-    if hostName == null then
-      null
-    else
-      let
-        lines = lib.filter (x: x != null) [
+    lib.optional ((endpoint.hostName or null) != null) (
+      lib.concatStringsSep "\n" (
+        [
           "Host ${name}"
-          "  HostName ${hostName}"
-          (lib.optionalString (ep ? user && ep.user != null) "  User ${ep.user}")
-          (lib.optionalString (ep ? port && ep.port != null) "  Port ${toString ep.port}")
-          "  IdentityFile ${ep.identityFile or "~/.ssh/id_ed25519"}"
-        ];
-      in
-      lib.concatStringsSep "\n" lines;
+          "  HostName ${endpoint.hostName}"
+        ]
+        ++ lib.optional ((endpoint.user or null) != null) "  User ${endpoint.user}"
+        ++ lib.optional ((endpoint.port or null) != null) "  Port ${toString endpoint.port}"
+        ++ [ "  IdentityFile ${endpoint.identityFile or "~/.ssh/id_ed25519"}" ]
+      )
+    );
 
-  blocks = lib.filter (x: x != null) (map mkBlock (lib.attrNames allHosts));
-  text = lib.concatStringsSep "\n\n" blocks + "\n";
+  blocks = lib.concatLists (lib.mapAttrsToList mkBlock allHosts);
 in
 lib.builders.mkGeneratedAgeEncrypted {
-  inherit pkgs text;
+  inherit pkgs;
   name = "block_config";
   package = "match-blocks";
+  text = lib.concatStringsSep "\n\n" blocks + "\n";
 }

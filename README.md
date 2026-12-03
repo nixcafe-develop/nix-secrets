@@ -1,196 +1,265 @@
-# age-encrypted secrets template
+# Nix secrets template
 
-This flake stores age-encrypted secrets for hosts, users, and shared scopes. The secret layout lives in `develop/lib/settings/default.nix`, recipient keys live in `develop/lib/keys/default.nix`, and some files are generated from Nix packages and installed with `nix run .#update-secrets`. The development shell provides ragenix and the age YubiKey plugin, and the repository uses pre-commit hooks.
+A template for keeping age-encrypted secrets in their own repository. You list public keys and files in Nix, edit the files with `ragenix`, and point your system configuration at the repository. It is built with [purr](https://github.com/nixcafe/purr).
 
-It is part of the [develop-templates](https://github.com/nixcafe/develop-templates) collection. The template name there is `secrets`.
+## Create your copy
 
-## Quick start
-
-### Create from the flake template
+Use the GitHub template and keep the repository private:
 
 ```bash
-nix flake init -t "github:nixcafe/develop-templates#secrets" --refresh
+gh repo create my-secrets --template nixcafe-develop/nix-secrets --private --clone
 ```
 
-If you use the templates often, register the collection once:
+Or copy the files with Nix and initialize git before running `nix develop` or `nix run .#update-secrets`:
+
+```bash
+nix flake init -t "github:nixcafe/develop-templates#secrets"
+git init && git add -A
+```
+
+To use a shorter registry name:
 
 ```bash
 nix registry add beans "github:nixcafe/develop-templates"
 nix flake init -t beans#secrets
+git init && git add -A
 ```
 
-On systems that import cattery-modules, the `beans` registry entry is already configured.
+If you use [cattery-modules](https://github.com/nixcafe/cattery-modules), the `beans` registry entry already exists.
 
-### Create a GitHub repository from the template
+Then enter the development shell with `nix develop`, or `direnv allow` if you use direnv.
+
+The shell provides `ragenix`, `age-plugin-yubikey`, `vim`, `neovim` and `nano`, and installs the git hooks. If VS Code is on your `PATH` and you are not connected over SSH, it sets `EDITOR` to `code --wait`.
+
+## Define keys
+
+Replace the placeholder keys in `develop/lib/keys/default.nix` and `develop/lib/settings/default.nix` with your own SSH or age public keys before running `ragenix` or `nix run .#update-secrets`.
+
+| Attribute | Content |
+|---|---|
+| `recoveryKeys` | Public keys added to every global secret. Keep the private keys offline. |
+| `users.<user>.publicKeys` | Public keys of a user. |
+| `hosts.<host>.hostNames` | Names written to `known_hosts`. |
+| `hosts.<host>.publicKeys` | Public keys of a host, usually `/etc/ssh/ssh_host_ed25519_key.pub`. |
+| `hosts.<host>.endpoint` | `hostName`, `port`, `user` and optionally `identityFile` for the SSH config. |
+| `machines.<machine>.host` | The entry in `hosts` that this machine uses. |
+| `machines.<machine>.users` | The users on this machine. |
+| `machines.<machine>.sharedSecretRecipient` | Optional boolean (default `true`). Set to `false` to exclude the machine from `shared/global` secrets while keeping it available for SSH configs. |
+
+Do not use the same public key twice. `ragenix` rejects a file with duplicate recipients.
+
+`keys.computed.<machine>` holds `hostKeys`, `userKeys`, `keys`, `endpoint` and `sharedSecretRecipient` for each machine. `keys.computed.allKeys` is the recovery keys plus the keys of every machine with `sharedSecretRecipient = true`.
+
+## Declare secrets
+
+List every encrypted file under `secrets` in `develop/lib/settings/default.nix`:
+
+```nix
+secrets = {
+  hosts.hostname = {
+    global.wireguard = [ "example.conf.age" ];
+    users.alice.wireguard = [ "example.conf.age" ];
+  };
+
+  shared = {
+    global.wireguard = [ "example.conf.age" ];
+    users.alice.ssh = [ "known_hosts.age" ];
+  };
+};
+```
+
+The position in this set decides the path and who can decrypt the file:
+
+| Path | Recipients |
+|---|---|
+| `hosts/<machine>/global/<program>/<file>` | Host keys of the machine, keys of its users, recovery keys |
+| `hosts/<machine>/users/<user>/<program>/<file>` | Keys of that user |
+| `shared/global/<program>/<file>` | Keys of all machines with `sharedSecretRecipient = true` and their users, recovery keys |
+| `shared/users/<user>/<program>/<file>` | Keys of that user |
+
+Recovery keys cannot decrypt user files.
+
+`<machine>` must be a name from `machines` and `<user>` a name from `users`. The root `secrets.nix` reads this list, so you never edit it by hand.
+
+## Create and edit secrets
+
+The template ships plain text placeholder `.age` files rather than encrypted blobs. Once you swap in your own keys, delete the placeholders before creating real encrypted files with `ragenix`, and run `nix run .#update-secrets` to replace the generated files with encrypted output:
 
 ```bash
-gh repo create my-secrets --template nixcafe-develop/nix-secrets --clone
+find hosts shared -name '*.age' -delete
 ```
 
-### Enter the development shell
+Create or edit a file from the repository root. Make the directory first if it is new.
 
 ```bash
-direnv allow   # or: nix develop
+mkdir -p shared/global/wireguard
+ragenix -e shared/global/wireguard/example.conf.age
 ```
 
-## Configuration
+Pass `-i <private key>` if your key is not in the default SSH location. After you change keys, encrypt everything again with identities that can open every file:
 
-Most settings are in `develop/lib/settings/default.nix`. Recipient keys, host names, and SSH endpoints are in `develop/lib/keys/default.nix`.
-
-### Keys and machines
-
-Replace the placeholder keys in `develop/lib/keys/default.nix` with your real recipients. The private keys are not part of the repository.
-
-| Field | Meaning |
-|-------|---------|
-| `recoveryKeys` | Recovery recipients that should be stored offline. |
-| `users.<name>.publicKeys` | Recipient keys for a user. |
-| `hosts.<name>.hostNames` | Host names written to `known_hosts`. |
-| `hosts.<name>.publicKeys` | Recipient keys for a host. |
-| `hosts.<name>.endpoint` | SSH `hostName`, `port`, and `user` used by `match-blocks` and the `hosts` map. |
-| `machines.<name>.host` | Host entry used by a machine. |
-| `machines.<name>.users` | Users allowed on a machine. |
-
-`keys.computed` combines each machine's host keys, user keys, and the recovery keys.
-
-### Central settings
-
-| Section | Purpose |
-|---------|---------|
-| `secrets` | The encrypted `.age` files under `hosts/` and `shared/`, grouped by host, user, and program. |
-| `ssh` | Inputs for the `known-hosts` and `match-blocks` generators: `fromMachines`, `format`, `knownHostsExtra`, and `matchBlocksExtra`. |
-| `generatedAgeFiles` | Maps a package and output to a shared user secret file. |
-| `buildMachines` | Optional Hydra build machine entries for `lib.builders.mkBuildMachines`. |
-| `hosts` | An IP to hostname map derived from the endpoints in `lib/keys`. |
-
-The root `secrets.nix` and the recipient lists for generated files both read from `secrets`, so the file list is declared once.
-
-## Secrets layout
-
-Files are stored in four scopes:
-
-```
-hosts/<host>/global/<program>/<file>
-hosts/<host>/users/<user>/<program>/<file>
-shared/global/<program>/<file>
-shared/users/<user>/<program>/<file>
+```bash
+ragenix -i ~/.ssh/id_ed25519 --rekey
 ```
 
-Recipients are chosen by scope:
-
-| Scope | Recipients |
-|-------|------------|
-| Host global | Host keys, the host's user keys, and recovery keys. |
-| Host user | That user's keys. |
-| Shared global | All machine keys and recovery keys. |
-| Shared user | That user's keys. |
-
-To add a secret, place the `.age` file in the matching directory and add it to `settings.secrets`.
+For a YubiKey, put its `age1yubikey1...` recipient in `publicKeys` and pass the identity file printed by `age-plugin-yubikey --identity` to `-i`.
 
 ## Generated secrets
 
-Some secrets are produced by `nix build` instead of being encrypted by hand. Each generated package has two outputs:
+Two secrets are built from the keys instead of typed by hand:
+
+| Package | Output file |
+|---|---|
+| `known-hosts` | `shared/users/alice/ssh/known_hosts.age` |
+| `match-blocks` | `shared/users/alice/ssh/block_config.age` |
+
+Their input is set under `ssh` in `lib/settings`:
+
+| Attribute | Content |
+|---|---|
+| `fromMachines` | Machines to include. |
+| `format` | `"compact"` puts all names of a host on one `known_hosts` line. `"expanded"` writes one line per name. |
+| `knownHostsExtra` | Extra `known_hosts` entries with `hostNames` and `publicKeys`. |
+| `matchBlocksExtra` | Extra SSH config blocks with an `endpoint`. |
+
+After replacing the placeholder keys with real public keys, inspect a result before installing it:
 
 ```bash
-nix build .#known-hosts             # plaintext output, useful for inspection
-nix build '.#known-hosts^encrypted' # age-encrypted output
+nix build .#known-hosts && cat result
+nix build '.#known-hosts^encrypted'
 ```
 
-Install all generated files into the repository:
+Replace the generated placeholder files with age-encrypted output, then commit them:
 
 ```bash
 nix run .#update-secrets
 ```
 
-The `update-secrets` script installs every entry in `settings.generatedAgeFiles`. It does not accept a package argument. Run it from inside the repository because it finds the repository root with `git rev-parse`.
+Run it inside the git repository. Target directories are created automatically.
 
-To add a generated secret, add the target file to `settings.secrets`, add a package under `develop/packages/`, and add an entry to `settings.generatedAgeFiles` with the package name, output, user, program, and file.
+The plaintext of a generated secret is stored in the Nix store, which every local user can read. Only generate content that can be exposed there. Generated files are encrypted during the build without age plugins, so their recipients cannot be YubiKeys.
 
-## What's included
+### Add a generator
 
-| Tool or component | Purpose |
-|-------------------|---------|
-| `ragenix` | age-encrypted secret management for NixOS. |
-| `age-plugin-yubikey` | YubiKey support for age. |
-| `age` | Encryption used at build time by generated secrets. |
-| `known-hosts` package | Generates a `known_hosts` file from host keys. |
-| `match-blocks` package | Generates SSH config blocks from host endpoints. |
-| `update-secrets` app | Installs the encrypted package outputs into the repository. |
-| `nixfmt`, `deadnix`, `statix` | Nix formatting, dead-code removal, and linting through pre-commit hooks. |
-| `vim`, `neovim`, `nano` | Editors available in the development shell. |
+1. Create `develop/packages/motd/default.nix`:
 
-## Customizing
+   ```nix
+   { lib, pkgs, ... }:
+   lib.builders.mkGeneratedAgeEncrypted {
+     inherit pkgs;
+     name = "motd";
+     package = "motd";
+     text = "welcome\n";
+   }
+   ```
 
-### Secrets layout
+2. Add `motd.age` to `secrets.shared.users.alice.motd` in `lib/settings`.
+3. Add the mapping to `generatedAgeFiles`:
 
-Edit `settings.secrets` to declare which `.age` files belong to each host and to the shared scopes. The template includes example entries for `hostname` and `hostname2`, with `global/` for system-wide files and `users/<name>/` for user-scoped files.
+   ```nix
+   {
+     package = "motd";
+     output = "encrypted";
+     user = "alice";
+     program = "motd";
+     file = "motd.age";
+   }
+   ```
 
-### Dev shell
+4. Run `git add develop` and `nix run .#update-secrets`.
 
-Change `develop/shells/default/default.nix` to add packages, environment variables, or shell hooks. The shell includes ragenix, age-plugin-yubikey, editors, and the git hook installation.
+## Other settings
 
-### Git hooks
+`buildMachines` takes `nix.buildMachines` entries. Give each one a `publicKey` with the full host key line, or `null`. `lib.builders.mkBuildMachines pkgs` turns it into the base64 `publicHostKey` that Nix expects.
 
-Hooks live in `develop/checks/git-hooks/default.nix`. The defaults are:
+`hosts` is derived from the machine endpoints in the shape of `networking.hosts`. The keys are the `endpoint.hostName` values, so use it for that option only when they are IP addresses.
 
-| Hook | What it checks |
-|------|----------------|
-| `nixfmt` | Canonical Nix formatting. |
-| `deadnix` | Unused lambda bindings and dead code. |
-| `statix` | Lints and anti-patterns. |
+## Use it from nix-config or colmena-config
 
-Adjust `statix.toml` to change the lint rules.
+Both [nix-config](https://github.com/nixcafe-develop/nix-config) and [colmena-config](https://github.com/nixcafe-develop/colmena-config) have a `my-secrets` input. Point it at your repository in their `flake.nix`:
 
-## Project structure
-
-```
-.
-├── flake.nix                     # flake entrypoint (purr and git-hooks)
-├── secrets.nix                   # ragenix/agenix entry point derived from lib/settings
-├── statix.toml
-├── .envrc
-├── .gitignore
-│
-├── develop/                      # flake source directory (= ./develop)
-│   ├── checks/
-│   │   └── git-hooks/            # pre-commit hooks
-│   ├── shells/
-│   │   └── default/              # development shell
-│   ├── lib/
-│   │   ├── keys/                 # recipient public keys, replace the placeholders
-│   │   ├── settings/             # secret layout, SSH settings, generated files
-│   │   ├── secrets/              # mkHostSecrets, mkSharedSecrets, recipient lookup
-│   │   └── builders/             # mkAgeEncrypted and generatedAgeFiles
-│   ├── packages/
-│   │   ├── known-hosts/          # known_hosts generator
-│   │   └── match-blocks/         # SSH config block generator
-│   └── apps/
-│       └── update-secrets/       # installs generated .age files
-│
-├── hosts/                        # per-host encrypted secrets
-│   ├── hostname/
-│   │   ├── global/
-│   │   └── users/
-│   └── hostname2/
-│
-└── shared/                       # secrets shared across hosts
-    ├── global/
-    └── users/
+```nix
+my-secrets = {
+  url = "git+ssh://git@github.com/<you>/my-secrets.git";
+  flake = false;
+};
 ```
 
-## Dependencies
+Turn secrets on in their `lib/secrets/default.nix`:
 
-Flake inputs:
+```nix
+{ inputs, ... }:
+{
+  enable = true;
+  secretsPath = "${inputs.my-secrets}";
+}
+```
 
-- [purr](https://flakehub.com/f/nixcafe/purr): flake framework used by `flake.nix`
-- [git-hooks.nix](https://flakehub.com/f/cachix/git-hooks.nix): pre-commit hook runner
+Then request files in a module. The attribute name is the path below `global/` or `users/<user>/` without `.age`:
 
-Tools:
+```nix
+{
+  # hosts/<current host>/global/wireguard/example.conf.age
+  cattery.secrets.hosts.global.files."wireguard/example.conf" = { };
 
-- [ragenix](https://github.com/yaxitech/ragenix): age-encrypted secrets for NixOS
-- [age-plugin-yubikey](https://github.com/str4d/age-plugin-yubikey): YubiKey plugin for age
-- `age` from nixpkgs: encryption used by generated packages
+  # shared/global/wireguard/example.conf.age
+  cattery.secrets.shared.global.files."wireguard/example.conf" = { };
+}
+```
 
-## License
+User files go through `users.<user>`, for example `cattery.secrets.shared.users.alice.files."ssh/known_hosts"`. Declare them in Home Manager modules, where the user key is available for decryption. The decrypted location is the `path` attribute of each entry.
 
-MIT
+The system directory name in your configuration must match the machine name here, because it selects the folder under `hosts/`.
+
+After you push changes to the secrets repository, run `nix flake update my-secrets` in the configuration repository.
+
+### Read keys and settings from Nix
+
+Remove `flake = false` to use the library output as well. `secretsPath` keeps working.
+
+```nix
+{ inputs, pkgs, ... }:
+{
+  users.users.alice.openssh.authorizedKeys.keys = inputs.my-secrets.lib.keys.users.alice.publicKeys;
+  nix.buildMachines = inputs.my-secrets.lib.builders.mkBuildMachines pkgs;
+}
+```
+
+## Flake outputs
+
+| Output | Content |
+|---|---|
+| `lib.keys` | Public keys, hosts, machines and `computed` |
+| `lib.settings` | `secrets`, `ssh`, `generatedAgeFiles`, `buildMachines`, `hosts` |
+| `lib.secrets` | Functions that map declared files to paths and recipients |
+| `lib.builders` | `mkAgeEncrypted`, `mkGeneratedAgeEncrypted`, `mkBuildMachines`, `generatedAgeFiles` |
+| `packages` | `known-hosts`, `match-blocks` |
+| `apps` | `update-secrets` |
+| `checks` | `git-hooks` |
+| `devShells` | `default` |
+| `formatter` | `nixfmt-tree` |
+
+## Layout
+
+```text
+flake.nix       inputs, purr call, and formatter
+secrets.nix     rules file read by ragenix
+statix.toml     statix linter configuration
+develop/
+  lib/          keys, settings, secrets, builders
+  packages/     known-hosts, match-blocks
+  apps/         update-secrets
+  checks/       git hooks
+  shells/       development shell
+hosts/          secrets per machine
+shared/         secrets shared by machines
+```
+
+## Maintenance
+
+```bash
+nix fmt
+nix flake check
+```
+
+The git hooks run `nixfmt`, `deadnix` and `statix` on each commit. Nix only sees files that git tracks, so `git add` new files before you build.

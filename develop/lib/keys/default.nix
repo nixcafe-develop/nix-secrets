@@ -1,46 +1,42 @@
+# Public keys, hosts and machines.
+#
+# Replace every placeholder key below with your own before encrypting secrets.
 { lib, ... }:
 let
-  # ──────────────────────────────────────────────────────────────────────────
-  # Placeholder keys: replace everything below with your real recipient keys.
-  # These are throwaway public keys that make the template buildable out of
-  # the box; the private counterparts are NOT shipped.
-  # ──────────────────────────────────────────────────────────────────────────
   keys = {
-    # recovery key (must be saved offline)
+    # Added to every global secret. Keep the private key offline.
     recoveryKeys = [
-      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM9h3ddGd803EXjfK7rpRnxqnhx70/XzErizWQmJKqg+"
+      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI<recovery-key>"
     ];
 
-    # user keys
     users = {
       alice = {
         publicKeys = [
-          "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh/h9mfUBi4dzC5Ix2otCyjo6XPyV5vgxQHR4HpCXvr"
-          "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMVrnYbK00GsP2h/x7XdeN1qXMexZ4mvjyKzMO5h7utY"
+          "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI<alice-key-1>"
+          "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI<alice-key-2>"
         ];
       };
 
       bob = {
         publicKeys = [
-          "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB+QYNfSxUPxPD3cD3Knpj66hTIjJwCDhljQ82dWi5rh"
+          "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI<bob-key>"
         ];
       };
     };
 
-    # host keys
     hosts = {
       hostname = {
         hostNames = [
           "hostname"
-          "hostname.local"
+          "hostname.example.com"
         ];
 
         publicKeys = [
-          "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHNxSkLdWTgr/frAOoAqrk46oqgMeC9ixz3kEPHYXfJI"
+          "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI<hostname-host-key>"
         ];
 
         endpoint = {
-          hostName = "hostname.local";
+          hostName = "hostname.example.com";
           port = 22;
           user = "root";
         };
@@ -49,21 +45,22 @@ let
       hostname2 = {
         hostNames = [
           "hostname2"
-          "hostname2.local"
+          "hostname2.example.com"
         ];
 
         publicKeys = [
-          "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIP/8iuoWZ1QjG/Q9Xe0tmRXr/HEAuGNmcaQRhhxlJhgw"
+          "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI<hostname2-host-key>"
         ];
 
         endpoint = {
-          hostName = "10.0.0.12";
+          hostName = "192.0.2.10";
           port = 2222;
           user = "root";
         };
       };
     };
 
+    # A machine pairs a host entry with the users allowed on it.
     machines = {
       hostname = {
         host = "hostname";
@@ -79,29 +76,32 @@ let
       };
     };
 
+    # Derived from the values above: one entry per machine, plus `allKeys`.
     computed =
       let
         perMachine = lib.mapAttrs (
-          _: m:
+          _: machine:
           let
-            h = keys.hosts.${m.host};
-            hostKeys = keys.hosts.${m.host}.publicKeys;
-            userKeys = lib.flatten (map (u: keys.users.${u}.publicKeys) m.users);
+            host = keys.hosts.${machine.host};
+            hostKeys = host.publicKeys;
+            userKeys = lib.concatMap (user: keys.users.${user}.publicKeys) machine.users;
           in
           {
             inherit hostKeys userKeys;
             keys = hostKeys ++ userKeys ++ keys.recoveryKeys;
-            endpoint = h.endpoint or null;
+            endpoint = host.endpoint or null;
+            sharedSecretRecipient = machine.sharedSecretRecipient or true;
           }
         ) keys.machines;
-
-        allKeys = lib.unique (
-          keys.recoveryKeys ++ lib.flatten (map (m: m.keys) (lib.attrValues perMachine))
-        );
       in
       perMachine
       // {
-        inherit allKeys;
+        allKeys = lib.unique (
+          keys.recoveryKeys
+          ++ lib.concatMap (machine: machine.keys) (
+            lib.filter (machine: machine.sharedSecretRecipient) (lib.attrValues perMachine)
+          )
+        );
       };
   };
 in
